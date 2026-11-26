@@ -487,7 +487,19 @@ suite("Store property tests (in-memory sql.js)", () => {
     db.close();
   });
 
-  test("rebuildAggregates prices the full session with long-context rates after threshold crossing", async () => {
+  test("opening a database from before the 1-hour cache column adds it", async () => {
+    const db = await freshDb();
+    db.run("ALTER TABLE usage_record DROP COLUMN cache_creation_1h_tokens");
+    const store = storeFromDb(db);
+
+    assert.strictEqual(await store.migrateOrRebuild(), "ok");
+
+    const columns = (db.exec("PRAGMA table_info(usage_record)")[0]?.values ?? []).map((c) => c[1]);
+    assert.ok(columns.includes("cache_creation_1h_tokens"));
+    db.close();
+  });
+
+  test("rebuildAggregates prices only the turn over the threshold with long-context rates", async () => {
     const db = await freshDb();
     const store = storeFromDb(db);
     const day = "2026-06-08";
@@ -532,8 +544,9 @@ suite("Store property tests (in-memory sql.js)", () => {
     const dailyCost = singleNumber(db, "SELECT cost_usd FROM daily_aggregate WHERE day_local = ?", [day]);
     const sessionCost = singleNumber(db, "SELECT cost_usd FROM session_aggregate WHERE session_id = ?", ["long-session"]);
 
-    assert.strictEqual(dailyCost, 0.11);
-    assert.strictEqual(sessionCost, 0.11);
+    // Turn 1 (1K context) stays standard: 0.005 + 0.03. Turn 2 (300K) is long: 0.01 + 0.045.
+    assert.ok(Math.abs(dailyCost - 0.09) < 1e-9, `daily cost ${dailyCost}`);
+    assert.ok(Math.abs(sessionCost - 0.09) < 1e-9, `session cost ${sessionCost}`);
     db.close();
   });
 

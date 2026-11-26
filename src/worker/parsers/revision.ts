@@ -15,9 +15,16 @@ import type { Source } from "../../shared/types.js";
  * 39% over, measured against one real set of logs. The same revision also
  * covers counting a restarted counter as a fresh series instead of discarding
  * it, and holding the reported total fixed when one component moves backwards.
+ *
+ * Codex 3: a continuation rollout (`<parent>_<child>.jsonl`) opens with its
+ * parent's cumulative total, and its first turn was charged for all of it. The
+ * first reading in a file is now taken from last_token_usage.
+ *
+ * Claude 2: cache writes to the 1-hour cache are recorded separately, since
+ * they bill at 2x the input rate rather than the 5-minute cache's 1.25x.
  */
-export const CODEX_PARSE_REVISION = 2;
-export const CLAUDE_PARSE_REVISION = 1;
+export const CODEX_PARSE_REVISION = 3;
+export const CLAUDE_PARSE_REVISION = 2;
 
 /**
  * The revision every parser was on when schema 6 databases were written.

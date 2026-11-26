@@ -65,6 +65,12 @@ export interface UsageRecord {
   outputTokens: number;
   cacheReadTokens: number;
   cacheCreationTokens: number;
+  /**
+   * The part of `cacheCreationTokens` written to the 1-hour cache (Claude). Not
+   * a sixth bucket — it only changes the price, at 2x the input rate instead of
+   * the 5-minute cache's 1.25x.
+   */
+  cacheCreation1hTokens?: number;
   reasoningTokens: number;
   /**
    * Per-turn structural metadata, carried ON the record (NOT in a session-keyed
@@ -147,6 +153,7 @@ export interface RawClaudeTurn extends RawTurnCommon {
   rawOutputTokens: number;           // message.usage.output_tokens
   rawCacheReadTokens: number;        // cache_read_input_tokens
   rawCacheCreationTokens: number;    // cache_creation_input_tokens
+  rawCacheCreation1hTokens?: number; // cache_creation.ephemeral_1h_input_tokens (subset of creation)
 }
 export type RawTurn = RawCodexTurn | RawClaudeTurn;
 

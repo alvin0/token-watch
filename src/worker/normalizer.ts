@@ -60,6 +60,7 @@ export function normalizeClaudeTurn(raw: RawClaudeTurn): UsageRecord {
     outputTokens: raw.rawOutputTokens,
     cacheReadTokens: raw.rawCacheReadTokens,
     cacheCreationTokens: raw.rawCacheCreationTokens,
+    cacheCreation1hTokens: Math.min(raw.rawCacheCreation1hTokens ?? 0, raw.rawCacheCreationTokens),
     reasoningTokens: 0, // Claude has no separate reasoning-token field (Req 3.6)
     meta: raw.meta,
   };

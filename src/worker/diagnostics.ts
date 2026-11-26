@@ -11,6 +11,7 @@ import type { FileContribution } from "../shared/storeTypes.js";
 import type { CumulativeTotals } from "../shared/types.js";
 import { localDayFromMs } from "../shared/time.js";
 import { LONG_CONTEXT_THRESHOLD_TOKENS, PricingEngine } from "./pricing.js";
+import { codexOpeningTokens } from "./parsers/codex.js";
 import { aggregateIntegrity, warnings } from "./store/queries.js";
 import { timeline } from "./timeline.js";
 
@@ -194,7 +195,7 @@ function folderDayDiagnostics(db: Database): {
 
 function reconciliationDiagnostics(db: Database): DiagnosticsReport["reconciliation"] {
   const rows = db.exec(
-    `SELECT file_path, running_totals, contribution
+    `SELECT file_path, running_totals, contribution, recent_req_ids
      FROM file_cursor
      WHERE source = 'codex'`,
   );
@@ -210,6 +211,9 @@ function reconciliationDiagnostics(db: Database): DiagnosticsReport["reconciliat
       if (!runningTotals || !contribution) {
         continue;
       }
+      // A continuation rollout's counter starts from its parent's total, which
+      // this file was never charged for.
+      const openingTokens = codexOpeningTokens(parseStringArray(str(row[3])));
 
       for (const [sessionId, total] of Object.entries(runningTotals)) {
         const ingested = contribution.sessions
@@ -219,7 +223,7 @@ function reconciliationDiagnostics(db: Database): DiagnosticsReport["reconciliat
           continue;
         }
         checkedSessions++;
-        const finalTotal = total.inputTokens + total.outputTokens;
+        const finalTotal = total.inputTokens + total.outputTokens - openingTokens;
         const delta = ingested - finalTotal;
         if (delta !== 0) {
           mismatches.push({
@@ -267,6 +271,15 @@ function parseContribution(raw: string): FileContribution | undefined {
 function parseRunningTotals(raw: string): Record<string, CumulativeTotals> | undefined {
   try {
     return JSON.parse(raw) as Record<string, CumulativeTotals>;
+  } catch {
+    return undefined;
+  }
+}
+
+function parseStringArray(raw: string): string[] | undefined {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string") : undefined;
   } catch {
     return undefined;
   }

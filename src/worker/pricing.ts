@@ -2,6 +2,8 @@
  * Pricing engine — computes USD cost from token sums and a pricing table.
  *
  * Reasoning tokens are billed at the model's output rate (documented assumption).
+ * Cache writes to the 1-hour cache are billed at 2x the input rate, Anthropic's
+ * standard multiplier; `cacheCreationPer1K` is the 5-minute (1.25x) write rate.
  * If a model has no entry in the table, cost is 0 and `unknown` is flagged.
  * Missing individual rates within a ModelRate are treated as 0 for that bucket.
  *
@@ -13,9 +15,14 @@ import { FALLBACK_RATE } from "../shared/defaultPricing.js";
 
 export const LONG_CONTEXT_THRESHOLD_TOKENS = 272_000;
 
+/** Anthropic bills writes to the 1-hour cache at 2x the base input rate. */
+const CACHE_WRITE_1H_INPUT_MULTIPLIER = 2;
+
+/** Token sums plus the 1-hour share of the cache writes, which only affects price. */
+export type PricedTokens = TokenSums & { cacheCreation1hTokens?: number };
+
 export interface PricingContext {
   contextUsedTokens?: number;
-  forceLongContext?: boolean;
 }
 
 export interface CostBreakdown {
@@ -55,7 +62,7 @@ export class PricingEngine {
    * Compute cost for aggregate token sums (e.g. from stored daily/session aggregates).
    * Same logic — TokenSums has the same five fields.
    */
-  costOfAggregate(model: string, agg: TokenSums, context?: PricingContext): CostBreakdown {
+  costOfAggregate(model: string, agg: PricedTokens, context?: PricingContext): CostBreakdown {
     return this.compute(model, agg, context);
   }
 
@@ -76,13 +83,8 @@ export class PricingEngine {
     return { ...this.fallbackRate };
   }
 
-  hasLongContextRate(model: string): boolean {
-    return Object.hasOwn(this.table, longContextModelId(model));
-  }
-
-  longContextStatus(model: string, contextUsedTokens?: number, forceLongContext = false): LongContextStatus {
-    const requested = forceLongContext ||
-      (contextUsedTokens !== undefined && contextUsedTokens > LONG_CONTEXT_THRESHOLD_TOKENS);
+  longContextStatus(model: string, contextUsedTokens?: number): LongContextStatus {
+    const requested = contextUsedTokens !== undefined && contextUsedTokens > LONG_CONTEXT_THRESHOLD_TOKENS;
     if (!requested) {
       return {
         thresholdTokens: LONG_CONTEXT_THRESHOLD_TOKENS,
@@ -104,12 +106,8 @@ export class PricingEngine {
     };
   }
 
-  private compute(model: string, t: CumulativeTotals | TokenSums, context?: PricingContext): CostBreakdown {
-    const longContext = this.longContextStatus(
-      model,
-      context?.contextUsedTokens,
-      context?.forceLongContext,
-    );
+  private compute(model: string, t: CumulativeTotals | PricedTokens, context?: PricingContext): CostBreakdown {
+    const longContext = this.longContextStatus(model, context?.contextUsedTokens);
     const effectiveModel = longContext.effectiveModel;
     let rate: ModelRate | undefined = Object.hasOwn(this.table, effectiveModel) ? this.table[effectiveModel] : undefined;
     let unknown = false;
@@ -120,10 +118,14 @@ export class PricingEngine {
       unknown = true;
     }
 
+    const write1h = "cacheCreation1hTokens" in t
+      ? Math.min(t.cacheCreation1hTokens ?? 0, t.cacheCreationTokens)
+      : 0;
     const usd =
       (t.inputTokens / 1000) * (rate.inputPer1K ?? 0) +
       (t.cacheReadTokens / 1000) * (rate.cachedInputPer1K ?? 0) +
-      (t.cacheCreationTokens / 1000) * (rate.cacheCreationPer1K ?? 0) +
+      ((t.cacheCreationTokens - write1h) / 1000) * (rate.cacheCreationPer1K ?? 0) +
+      (write1h / 1000) * (rate.inputPer1K ?? 0) * CACHE_WRITE_1H_INPUT_MULTIPLIER +
       (t.outputTokens / 1000) * (rate.outputPer1K ?? 0) +
       // Reasoning tokens billed at output rate (documented assumption)
       (t.reasoningTokens / 1000) * (rate.outputPer1K ?? 0);

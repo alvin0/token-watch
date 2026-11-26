@@ -207,3 +207,43 @@ suite("Parse + normalize round-trip property tests", () => {
     );
   });
 });
+
+suite("Claude 1-hour cache writes", () => {
+  test("the 1-hour share of cache writes is carried onto the record", async () => {
+    // Claude Code logs cache writes split by TTL; the 1-hour ones bill at 2x
+    // input instead of 1.25x. Pricing every write at 1.25x came out $1.40 low
+    // on one real day of Opus 5.5 usage.
+    const line = JSON.stringify({
+      type: "assistant",
+      sessionId: "s-1h",
+      requestId: "req-1h",
+      timestamp: "2026-11-26T00:00:00Z",
+      message: {
+        model: "claude-opus-5-5",
+        usage: {
+          input_tokens: 10,
+          output_tokens: 20,
+          cache_read_input_tokens: 30,
+          cache_creation_input_tokens: 5_000,
+          cache_creation: { ephemeral_5m_input_tokens: 1_000, ephemeral_1h_input_tokens: 4_000 },
+        },
+        content: [],
+      },
+    });
+    const tmpFile = join(tmpdir(), `claude-1h-${Date.now()}-${Math.random().toString(36).slice(2)}.jsonl`);
+    writeFileSync(tmpFile, `${line}\n`, "utf8");
+    try {
+      let output: ParseOutput | undefined;
+      await new ClaudeParser().parse(
+        { filePath: tmpFile, startOffset: 0, maxLineBytes: 1_000_000 },
+        (batch) => { output = batch; },
+      );
+      assert.ok(output);
+      const record = normalizeClaudeTurn(output.rawTurns[0] as RawClaudeTurn);
+      assert.strictEqual(record.cacheCreationTokens, 5_000, "the 1-hour share stays inside the writes bucket");
+      assert.strictEqual(record.cacheCreation1hTokens, 4_000);
+    } finally {
+      unlinkSync(tmpFile);
+    }
+  });
+});

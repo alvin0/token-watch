@@ -29,7 +29,9 @@ suite("Targeted aggregate accounting", () => {
     assertApprox(singleNumber(db, "SELECT cost_usd FROM session_aggregate"), 0.035);
 
     store.commitFileResult("file-high", batch([high]), "firstRead", pricing, cursor("file-high", high));
-    assertApprox(singleNumber(db, "SELECT cost_usd FROM session_aggregate"), 0.11);
+    // Only the 300K turn pays long-context rates; the earlier turn keeps its 0.035.
+    assertApprox(singleNumber(db, "SELECT cost_usd FROM session_aggregate"), 0.09);
+    assertApprox(singleNumber(db, "SELECT cost_usd FROM usage_record WHERE context_used_tokens = 100000"), 0.035);
     assert.strictEqual(aggregateIntegrity(db).valid, true);
     assertCanonicalStable(db, pricing);
 

@@ -91,6 +91,16 @@ export class CodexParser implements SourceParser {
      * 10.3 billion tokens too many, 39% over, across one real set of logs.
      */
     let fileTotals: CumulativeTotals = latestTotals(runningTotals);
+    /**
+     * Usage the file's counter already held before its first turn.
+     *
+     * A continuation rollout (`rollout-…-<parent>_<child>.jsonl`) does not start
+     * its counter at zero: its first `total_token_usage` carries the parent
+     * file's whole history, which that file has already been charged for.
+     * Measuring the first turn against zero charged it again — 70.8M tokens on a
+     * single turn in one real set of logs.
+     */
+    let openingTotals: CumulativeTotals | undefined = resumeContext?.openingTotals;
 
     const rawTurns: RawCodexTurn[] = [];
     const toolEvents: ToolEvent[] = [];
@@ -105,6 +115,7 @@ export class CodexParser implements SourceParser {
         approvalPolicy: currentApprovalPolicy,
         sandboxMode: currentSandboxMode,
         pendingToolNames,
+        openingTotals,
       });
       return {
         runningTotals: { ...runningTotals },
@@ -239,7 +250,19 @@ export class CodexParser implements SourceParser {
             // full rather than a step up from anything. Dropping the line instead,
             // as this used to, threw those tokens away.
             const restarted = countedTokens(next) < countedTokens(fileTotals);
-            const delta = restarted ? next : deltaFromTotal(total, fileTotals);
+            // The first reading in a file has no baseline. Only last_token_usage
+            // says what this turn itself used; whatever the cumulative figure
+            // holds beyond that was carried over from the parent rollout. In a
+            // fresh file the two are equal, so nothing changes there.
+            // A last reading of zero says nothing, so the cumulative one stands.
+            const own = countedTokens(fileTotals) === 0 && last ? totalsFromUsage(last) : undefined;
+            let delta: CumulativeTotals;
+            if (own && countedTokens(own) > 0 && countedTokens(own) < countedTokens(next)) {
+              delta = own;
+              openingTotals = subtractTotals(next, own);
+            } else {
+              delta = restarted ? next : deltaFromTotal(total, fileTotals);
+            }
 
             runningTotals[currentSessionId] = next;
             fileTotals = next;
@@ -357,6 +380,7 @@ function buildCodexResumeContext(context: CodexResumeContext): CodexResumeContex
     ...(context.approvalPolicy ? { approvalPolicy: context.approvalPolicy } : {}),
     ...(context.sandboxMode ? { sandboxMode: context.sandboxMode } : {}),
     pendingToolNames: context.pendingToolNames.filter((name) => name.length > 0),
+    ...(context.openingTotals ? { openingTotals: context.openingTotals } : {}),
   };
 }
 
@@ -384,6 +408,7 @@ function decodeCodexResumeContext(values: string[] | undefined): CodexResumeCont
       pendingToolNames: Array.isArray(parsed.pendingToolNames)
         ? parsed.pendingToolNames.filter((name): name is string => typeof name === "string")
         : [],
+      openingTotals: isTotals(parsed.openingTotals) ? parsed.openingTotals : undefined,
     });
   } catch {
     return undefined;
@@ -428,6 +453,33 @@ function totalsFromUsage(usage: CodexTokenUsage): CumulativeTotals {
     cacheCreationTokens: 0,
     reasoningTokens: usage.reasoning_output_tokens ?? 0,
   };
+}
+
+function subtractTotals(a: CumulativeTotals, b: CumulativeTotals): CumulativeTotals {
+  return {
+    inputTokens: Math.max(0, a.inputTokens - b.inputTokens),
+    outputTokens: Math.max(0, a.outputTokens - b.outputTokens),
+    cacheReadTokens: Math.max(0, a.cacheReadTokens - b.cacheReadTokens),
+    cacheCreationTokens: 0,
+    reasoningTokens: Math.max(0, a.reasoningTokens - b.reasoningTokens),
+  };
+}
+
+function isTotals(value: unknown): value is CumulativeTotals {
+  if (!value || typeof value !== "object") { return false; }
+  const v = value as Record<string, unknown>;
+  return ["inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens", "reasoningTokens"]
+    .every((key) => typeof v[key] === "number");
+}
+
+/**
+ * Tokens a Codex cursor's counter carried in from a parent rollout, as recorded
+ * in its resume context. Reconciliation subtracts this from the final total,
+ * since the file was only ever charged for what came after it.
+ */
+export function codexOpeningTokens(recentRequestIds: string[] | undefined): number {
+  const opening = decodeCodexResumeContext(recentRequestIds)?.openingTotals;
+  return opening ? countedTokens(opening) : 0;
 }
 
 function deltaFromTotal(total: CodexTokenUsage, prev: CumulativeTotals): CumulativeTotals {

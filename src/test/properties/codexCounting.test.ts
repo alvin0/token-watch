@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { CodexParser } from "../../worker/parsers/codex.js";
+import { CodexParser, codexOpeningTokens } from "../../worker/parsers/codex.js";
 import { normalizeCodexTurn } from "../../worker/normalizer.js";
 import type { RawCodexTurn } from "../../shared/types.js";
 import type { ParseOutput } from "../../worker/parsers/types.js";
@@ -39,8 +39,9 @@ suite("Codex cumulative counting", () => {
   function reading(
     input: number,
     output: number,
-    extra: { cached?: number; reasoning?: number; second?: number } = {},
+    extra: { cached?: number; reasoning?: number; second?: number; last?: [number, number] } = {},
   ): string {
+    const [lastInput, lastOutput] = extra.last ?? [0, 0];
     return JSON.stringify({
       type: "event_msg",
       timestamp: `2026-06-03T10:00:${String(extra.second ?? 0).padStart(2, "0")}.000Z`,
@@ -48,7 +49,7 @@ suite("Codex cumulative counting", () => {
         type: "token_count",
         info: {
           model_context_window: 272000,
-          last_token_usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0 },
+          last_token_usage: { input_tokens: lastInput, output_tokens: lastOutput, total_tokens: lastInput + lastOutput },
           total_token_usage: {
             input_tokens: input,
             cached_input_tokens: extra.cached ?? 0,
@@ -235,5 +236,59 @@ suite("Codex cumulative counting", () => {
 
     const all = [...(prefix.rawTurns as RawCodexTurn[]), ...rest];
     assert.strictEqual(consumed(all), 9_900, "the two halves must add up to the final reading");
+  });
+
+  test("a continuation rollout is not charged for its parent's history", async () => {
+    // `rollout-…-<parent>_<child>.jsonl` opens with the parent's cumulative
+    // total: 70.8M tokens on its first line in one real set of logs, all of it
+    // charged to that one turn. Only last_token_usage is this turn's own.
+    const turns = await parse([
+      meta("parent"),
+      context(),
+      reading(70_000_000, 800_000, { second: 1, last: [47_000, 300] }),
+      reading(70_100_000, 801_000, { second: 2, last: [100_000, 1_000] }),
+    ]);
+
+    assert.strictEqual(turns.length, 2);
+    assert.strictEqual(turns[0].rawInputTokens, 47_000);
+    assert.strictEqual(turns[0].rawOutputTokens, 300);
+    assert.strictEqual(consumed(turns), 47_300 + 101_000);
+  });
+
+  test("a continuation rollout resumed mid-file keeps its opening baseline", async () => {
+    const lines = [
+      meta("parent"),
+      context(),
+      reading(70_000_000, 800_000, { second: 1, last: [47_000, 300] }),
+      reading(70_100_000, 801_000, { second: 2, last: [100_000, 1_000] }),
+    ];
+    const file = join(dir, "continuation.jsonl");
+    writeFileSync(file, `${lines.slice(0, 3).join("\n")}\n`, "utf8");
+    const parser = new CodexParser();
+    let prefix: ParseOutput | undefined;
+    await parser.parse(
+      { filePath: file, fileId: "f:1", startOffset: 0, endOffset: statSync(file).size, maxLineBytes: 1_048_576 },
+      (batch) => { prefix = batch; },
+    );
+    assert.ok(prefix);
+    assert.strictEqual(codexOpeningTokens(prefix.endState.recentRequestIds), 69_953_000 + 799_700);
+
+    writeFileSync(file, `${lines.join("\n")}\n`, "utf8");
+    let rest: ParseOutput | undefined;
+    await parser.parse(
+      {
+        filePath: file, fileId: "f:1", startOffset: prefix.endOffset, endOffset: statSync(file).size,
+        maxLineBytes: 1_048_576, resumeState: prefix.endState,
+      },
+      (batch) => { rest = batch; },
+    );
+    assert.ok(rest);
+    const all = [...(prefix.rawTurns as RawCodexTurn[]), ...(rest.rawTurns as RawCodexTurn[])];
+    assert.strictEqual(consumed(all), 47_300 + 101_000);
+    assert.strictEqual(
+      codexOpeningTokens(rest.endState.recentRequestIds),
+      69_953_000 + 799_700,
+      "the opening baseline must survive the resume for reconciliation",
+    );
   });
 });

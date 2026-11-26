@@ -102,7 +102,8 @@ const CODEX_CUMULATIVE_DELTA_META_KEY = "codex_cumulative_delta_accounting_v1";
 const PRICING_FINGERPRINT_META_KEY = "pricing_fingerprint_v2";
 const AGGREGATE_ALGORITHM_META_KEY = "aggregate_algorithm_version";
 const AGGREGATE_FALLBACK_COUNT_META_KEY = "aggregate_fallback_count";
-const AGGREGATE_ALGORITHM_VERSION = "2";
+// 3: long-context rates apply per turn, no longer to a whole session.
+const AGGREGATE_ALGORITHM_VERSION = "3";
 const TIMEZONE_IDENTITY_META_KEY = "local_timezone_identity_v1";
 
 function post(event: WorkerEvent): void {

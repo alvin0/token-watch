@@ -57,7 +57,10 @@ CREATE TABLE IF NOT EXISTS usage_record (
   is_sidechain         INTEGER NOT NULL DEFAULT 0,
   stop_reason          TEXT,
   cost_usd             REAL NOT NULL DEFAULT 0,
-  cost_unknown         INTEGER NOT NULL DEFAULT 0
+  cost_unknown         INTEGER NOT NULL DEFAULT 0,
+  -- Share of cache_creation_tokens written to the 1-hour cache; price only.
+  -- Added after schema 9 as an ordinary column (see ensureAuxiliarySchema).
+  cache_creation_1h_tokens INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_rec_ts ON usage_record(ts_utc);
 CREATE INDEX IF NOT EXISTS idx_rec_file ON usage_record(file_id);

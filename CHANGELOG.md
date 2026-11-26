@@ -2,6 +2,22 @@
 
 All notable changes to the "token-watch" extension will be documented in this file.
 
+## [0.2.15]
+
+### Fixed
+
+- Long-context rates now apply only to the turns whose prompt is over 272K
+  tokens, the way the API bills each request. Previously, one turn crossing the
+  threshold repriced every earlier turn of the session, so the cost could jump
+  suddenly after a single prompt. Existing data is repriced on the next start.
+- Codex continuation rollouts (`rollout-…-<parent>_<child>.jsonl`) are no longer
+  charged for their parent's history. Their first line carries the parent's
+  cumulative total, and all of it was counted again on that one turn.
+- Claude cache writes to the 1-hour cache are now billed at 2x the input rate
+  instead of the 5-minute cache's 1.25x.
+- Codex and Claude logs are re-read once on the next start so stored history
+  picks up both corrections.
+
 ## [0.2.14]
 
 ### Added

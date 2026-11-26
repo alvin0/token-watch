@@ -74,6 +74,8 @@ export interface CodexResumeContext {
   approvalPolicy?: string;
   sandboxMode?: string;
   pendingToolNames: string[];
+  /** Cumulative usage the file's counter started from (continuation rollouts). */
+  openingTotals?: CumulativeTotals;
 }
 
 /** Session-level metadata captured from session_meta lines (Codex) or first assistant line (Claude). */

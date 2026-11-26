@@ -322,6 +322,22 @@ suite("PricingEngine property tests", () => {
     assertAlmostEqual(long.usd, 0.055);
   });
 
+  test("1-hour cache writes bill at 2x input; the rest of the writes at the 5-minute rate", () => {
+    // Claude Opus 5.5: $4 input, $5 5-minute write (1.25x), so $8 for a 1-hour write.
+    const engine = new PricingEngine({
+      "claude-opus-5-5": { inputPer1K: 0.004, cachedInputPer1K: 0.0002, cacheCreationPer1K: 0.005, outputPer1K: 0.02 },
+    });
+    const writes = {
+      inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, reasoningTokens: 0,
+      cacheCreationTokens: 1_000_000,
+    };
+
+    assertAlmostEqual(engine.costOfAggregate("claude-opus-5-5", writes).usd, 5);
+    assertAlmostEqual(engine.costOfAggregate("claude-opus-5-5", { ...writes, cacheCreation1hTokens: 400_000 }).usd, 3 + 3.2);
+    // The 1-hour share can never exceed the writes it is part of.
+    assertAlmostEqual(engine.costOfAggregate("claude-opus-5-5", { ...writes, cacheCreation1hTokens: 2_000_000 }).usd, 8);
+  });
+
   test("Long-context missing rate falls back to normal model and reports missing rate", () => {
     const engine = new PricingEngine({
       "custom-large": { inputPer1K: 0.01, outputPer1K: 0.02 },

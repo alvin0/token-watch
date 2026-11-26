@@ -162,34 +162,6 @@ function str(v: SqlValue): string {
   return typeof v === "string" ? v : "";
 }
 
-function sessionModelKey(source: string, sessionId: string, model: string): string {
-  return `${source}\0${sessionId}\0${model}`;
-}
-
-function longContextSessionModelKeys(db: Database, pricing: PricingEngine): Set<string> {
-  const keys = new Set<string>();
-  const rows = db.exec(
-    `SELECT source, session_id, model, MAX(context_used_tokens) as max_context_used_tokens
-     FROM usage_record
-     WHERE context_used_tokens IS NOT NULL
-     GROUP BY source, session_id, model`
-  );
-  if (rows.length === 0) {
-    return keys;
-  }
-  for (const row of rows[0].values) {
-    const source = str(row[0]);
-    const sessionId = str(row[1]);
-    const model = str(row[2]);
-    const contextUsed = num(row[3]);
-    const status = pricing.longContextStatus(model, contextUsed);
-    if (status.applied) {
-      keys.add(sessionModelKey(source, sessionId, model));
-    }
-  }
-  return keys;
-}
-
 // ---------------------------------------------------------------------------
 // Query functions
 // ---------------------------------------------------------------------------
@@ -753,11 +725,11 @@ export function repriceAllRecords(
   pricing: PricingEngine,
   manageTransaction = true,
 ): void {
-  const longContextKeys = longContextSessionModelKeys(db, pricing);
   const result = db.exec(
-    `SELECT dedup_key, source, session_id, model,
+    `SELECT dedup_key, model,
             input_tokens, output_tokens, cache_read_tokens,
-            cache_creation_tokens, reasoning_tokens
+            cache_creation_tokens, reasoning_tokens, context_used_tokens,
+            cache_creation_1h_tokens
      FROM usage_record`,
   );
   if (result.length === 0) { return; }
@@ -768,17 +740,17 @@ export function repriceAllRecords(
   if (manageTransaction) { db.run("BEGIN TRANSACTION"); }
   try {
     for (const row of result[0].values) {
-      const source = str(row[1]);
-      const sessionId = str(row[2]);
-      const model = str(row[3]);
+      const model = str(row[1]);
+      // Each turn is priced on its own prompt size, as the provider bills it.
       const cost = pricing.costOfAggregate(model, {
-        inputTokens: num(row[4]),
-        outputTokens: num(row[5]),
-        cacheReadTokens: num(row[6]),
-        cacheCreationTokens: num(row[7]),
-        reasoningTokens: num(row[8]),
+        inputTokens: num(row[2]),
+        outputTokens: num(row[3]),
+        cacheReadTokens: num(row[4]),
+        cacheCreationTokens: num(row[5]),
+        cacheCreation1hTokens: num(row[8]),
+        reasoningTokens: num(row[6]),
       }, {
-        forceLongContext: longContextKeys.has(sessionModelKey(source, sessionId, model)),
+        contextUsedTokens: typeof row[7] === "number" ? row[7] : undefined,
       });
       update.run([cost.usd, cost.unknown ? 1 : 0, str(row[0])]);
     }

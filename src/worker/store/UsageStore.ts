@@ -74,7 +74,6 @@ type CatalogIngestDecision = "skip" | "append" | "reingest" | "firstRead";
 export interface DerivedKeys {
   daily: Set<string>;
   session: Set<string>;
-  sessionModel: Set<string>;
 }
 
 /**
@@ -399,6 +398,8 @@ export class UsageStore {
     this.persistedFileIdentity = snapshot.identity;
     this.lastFlushedChangeCount = this.changeCount();
     this.structurallyDirty = false;
+    // A window running an older build may have written this file.
+    if (this.addCacheCreation1hColumn()) { this.markStructurallyDirty(); }
   }
 
   getCursor(filePath: string): FileCursor | undefined {
@@ -698,8 +699,8 @@ export class UsageStore {
             model, effort, variant_id, workspace,
             input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
             reasoning_tokens, total_tokens, context_window, context_used_tokens,
-            is_sidechain, stop_reason)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            is_sidechain, stop_reason, cache_creation_1h_tokens)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             storageKey(rec.dedupKey),
             fileId,
@@ -723,6 +724,7 @@ export class UsageStore {
             rec.meta?.contextUsedTokens ?? null,
             rec.meta?.isSidechain ? 1 : 0,
             rec.meta?.stopReason ?? null,
+            rec.cacheCreation1hTokens ?? 0,
           ]
         );
 
@@ -859,8 +861,8 @@ export class UsageStore {
    * `options.deferDerived` writes only the durable part — the usage rows, the
    * tool events and the cursor — and returns the keys whose derived rows still
    * need rebuilding. A large file is committed in many batches, and each
-   * rebuild re-reads and re-prices the WHOLE session, so doing it per batch is
-   * quadratic in the file's size. The caller accumulates the keys and passes
+   * rebuild re-reads the WHOLE session, so doing it per batch is quadratic in
+   * the file's size. The caller accumulates the keys and passes
    * them back on the final commit, which rebuilds each one exactly once.
    *
    * A crash between a deferred commit and the final one leaves aggregates
@@ -885,25 +887,22 @@ export class UsageStore {
     };
     const dailyKeys = new Set<string>(options.pendingKeys?.daily);
     const sessionKeys = new Set<string>(options.pendingKeys?.session);
-    const sessionModelKeys = new Set<string>(options.pendingKeys?.sessionModel);
 
     const rememberRow = (row: Array<string | number | Uint8Array | null>): void => {
       const day = String(row[0]);
       const source = String(row[1]);
       const sessionId = String(row[2]);
-      const model = String(row[3]);
-      const variantId = String(row[4]);
-      const workspace = String(row[5]);
+      const variantId = String(row[3]);
+      const workspace = String(row[4]);
       dailyKeys.add(encodeKey(day, source, variantId, workspace));
       sessionKeys.add(encodeKey(source, sessionId));
-      sessionModelKeys.add(encodeKey(source, sessionId, model));
     };
 
     db.run("BEGIN TRANSACTION");
     try {
       if (decision === "reingest") {
         const oldRows = db.exec(
-          `SELECT day_local, source, session_id, model, variant_id, workspace
+          `SELECT day_local, source, session_id, variant_id, workspace
            FROM usage_record WHERE file_id = ?`,
           [previousFileId],
         );
@@ -917,16 +916,20 @@ export class UsageStore {
          (dedup_key, file_id, source, session_id, ts_utc, day_local, dow_local, hour_local,
           model, effort, variant_id, workspace, input_tokens, output_tokens,
           cache_read_tokens, cache_creation_tokens, reasoning_tokens, total_tokens,
-          context_window, context_used_tokens, is_sidechain, stop_reason, cost_usd, cost_unknown)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)`,
+          context_window, context_used_tokens, is_sidechain, stop_reason, cost_usd, cost_unknown,
+          cache_creation_1h_tokens)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
       for (const rec of batch.records) {
         const tsDate = new Date(rec.timestamp);
         const day = localDay(tsDate);
-        const sessionModelKey = encodeKey(rec.source, rec.sessionId, rec.model);
         dailyKeys.add(encodeKey(day, rec.source, rec.variantId, rec.workspace ?? ""));
         sessionKeys.add(encodeKey(rec.source, rec.sessionId));
-        sessionModelKeys.add(sessionModelKey);
+        // Priced per turn: long-context rates apply only to the turn whose own
+        // prompt is over the threshold, never retroactively to its session.
+        const cost = pricing.costOfAggregate(rec.model, rec, {
+          contextUsedTokens: rec.meta?.contextUsedTokens,
+        });
         insertRecord.run([
           storageKey(rec.dedupKey), fileId, rec.source, rec.sessionId, rec.timestamp, day,
           tsDate.getDay(), tsDate.getHours(), rec.model, rec.effort ?? "n/a",
@@ -934,7 +937,8 @@ export class UsageStore {
           rec.cacheReadTokens, rec.cacheCreationTokens, rec.reasoningTokens,
           totalTokens(rec), rec.meta?.contextWindow ?? null,
           rec.meta?.contextUsedTokens ?? null, rec.meta?.isSidechain ? 1 : 0,
-          rec.meta?.stopReason ?? null,
+          rec.meta?.stopReason ?? null, cost.usd, cost.unknown ? 1 : 0,
+          rec.cacheCreation1hTokens ?? 0,
         ]);
       }
 
@@ -967,40 +971,7 @@ export class UsageStore {
         // the final commit for this file.
         this.putCursor(cursor);
         db.run("COMMIT");
-        return { daily: dailyKeys, session: sessionKeys, sessionModel: sessionModelKeys };
-      }
-
-      const updateRecordCost = prepare(
-        "UPDATE usage_record SET cost_usd = ?, cost_unknown = ? WHERE dedup_key = ?",
-      );
-      for (const encoded of sessionModelKeys) {
-        const [source, sessionId, model] = decodeKey(encoded);
-        const rows = db.exec(
-          `SELECT dedup_key, day_local, variant_id, workspace,
-                  input_tokens, output_tokens, cache_read_tokens,
-                  cache_creation_tokens, reasoning_tokens, context_used_tokens
-           FROM usage_record WHERE source = ? AND session_id = ? AND model = ?`,
-          [source, sessionId, model],
-        );
-        const values = rows[0]?.values ?? [];
-        let maxContext: number | undefined;
-        for (const row of values) {
-          if (typeof row[9] === "number") {
-            maxContext = Math.max(maxContext ?? 0, row[9]);
-          }
-          dailyKeys.add(encodeKey(String(row[1]), source, String(row[2]), String(row[3])));
-        }
-        const forceLongContext = pricing.longContextStatus(model, maxContext).applied;
-        for (const row of values) {
-          const cost = pricing.costOfAggregate(model, {
-            inputTokens: Number(row[4]),
-            outputTokens: Number(row[5]),
-            cacheReadTokens: Number(row[6]),
-            cacheCreationTokens: Number(row[7]),
-            reasoningTokens: Number(row[8]),
-          }, { forceLongContext });
-          updateRecordCost.run([cost.usd, cost.unknown ? 1 : 0, String(row[0])]);
-        }
+        return { daily: dailyKeys, session: sessionKeys };
       }
 
       for (const encoded of dailyKeys) {
@@ -1044,7 +1015,7 @@ export class UsageStore {
 
       this.putCursor(cursor);
       db.run("COMMIT");
-      return { daily: dailyKeys, session: sessionKeys, sessionModel: sessionModelKeys };
+      return { daily: dailyKeys, session: sessionKeys };
     } catch (error) {
       db.run("ROLLBACK");
       throw error;
@@ -1355,6 +1326,7 @@ export class UsageStore {
     // DDL is invisible to total_changes(), so flag it explicitly.
     this.markStructurallyDirty();
     this.dropRedundantIndexes();
+    this.addCacheCreation1hColumn();
     // Runs last, after every step that may have left holes, so an upgrade that
     // both rewrites the keys and drops the indexes pays for one rewrite of the
     // file rather than two.
@@ -1381,6 +1353,24 @@ export class UsageStore {
       CREATE INDEX IF NOT EXISTS idx_file_catalog_days
         ON file_catalog(max_day, min_day);
     `);
+  }
+
+  /**
+   * Add the 1-hour cache-write column to databases created before it existed.
+   *
+   * Like dropping the redundant indexes, this does not bump the schema version:
+   * older builds name every column they insert, so the extra one only takes its
+   * default under them. Claude's parse revision was bumped alongside, so its
+   * files are re-read and the column filled for rows already stored.
+   */
+  private addCacheCreation1hColumn(): boolean {
+    const db = this.getDb();
+    const columns = db.exec("PRAGMA table_info(usage_record)")[0]?.values ?? [];
+    if (columns.length === 0 || columns.some((column) => column[1] === "cache_creation_1h_tokens")) {
+      return false;
+    }
+    db.run("ALTER TABLE usage_record ADD COLUMN cache_creation_1h_tokens INTEGER NOT NULL DEFAULT 0");
+    return true;
   }
 
   private hasApplicationTables(): boolean {

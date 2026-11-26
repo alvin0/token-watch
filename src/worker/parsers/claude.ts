@@ -34,6 +34,10 @@ interface ClaudeLogLine {
       output_tokens?: number;
       cache_read_input_tokens?: number;
       cache_creation_input_tokens?: number;
+      cache_creation?: {
+        ephemeral_5m_input_tokens?: number;
+        ephemeral_1h_input_tokens?: number;
+      };
     };
     model?: string;
     effort?: unknown;
@@ -208,6 +212,7 @@ export class ClaudeParser implements SourceParser {
         rawOutputTokens: usage.output_tokens ?? 0,
         rawCacheReadTokens: usage.cache_read_input_tokens ?? 0,
         rawCacheCreationTokens: usage.cache_creation_input_tokens ?? 0,
+        rawCacheCreation1hTokens: usage.cache_creation?.ephemeral_1h_input_tokens ?? 0,
       };
 
       // Extract tool_use blocks
