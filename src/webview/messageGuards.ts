@@ -48,6 +48,8 @@ export function isValidHostMessage(value: unknown): value is HostMessage {
       return isFiniteNumber(value.processed) && isFiniteNumber(value.total) && typeof value.partial === "boolean";
     case "costAlertSettings":
       return Array.isArray(value.rules);
+    case "codexGuardStatus":
+      return typeof value.installed === "boolean";
     case "costAlertSettingsSaved":
     case "pricingSettingsSaved":
     case "limitResetConsumed":

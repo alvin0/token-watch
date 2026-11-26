@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import * as os from "os";
 import * as path from "path";
+import { execFile } from "child_process";
 import { SidebarProvider } from "./SidebarProvider";
 import { IngestionCoordinator } from "./host/IngestionCoordinator";
 import { FileWatcher } from "./host/FileWatcher";
@@ -9,6 +10,16 @@ import { CostAlertController } from "./host/CostAlertController";
 import { LimitResetReminder } from "./host/LimitResetReminder";
 import { LanguageController } from "./host/LanguageController";
 import { UsageStatusService } from "./host/UsageStatusService";
+import {
+  codexGuardMessage,
+  codexHomeDir,
+  guardPaths,
+  installCodexGuard,
+  isGuardInstalled,
+  publishCodexSpendBlocks,
+  refreshInstalledGuard,
+  uninstallCodexGuard,
+} from "./host/codexGuardFiles";
 import { effectivePricingOverrides, getConfig, toIngestConfig, type TokenWatchConfig } from "./host/config";
 import type { DiagnosticsReport } from "./shared/protocol";
 import { PRUNED_SCHEMA_VERSION, SCHEMA_VERSION } from "./worker/store/schema";
@@ -47,14 +58,28 @@ export async function activate(context: vscode.ExtensionContext) {
 
   // Cost alerts run in the extension host so notifications still work while the sidebar is closed.
   const language = new LanguageController(context.globalState);
+  // The Codex spend guard: a Codex hook that refuses prompts once a blocking
+  // Codex budget is spent. Its script is a copy, so keep it current.
+  const codexHome = codexHomeDir();
+  const guardSource = path.join(context.extensionUri.fsPath, "dist", "codex-guard.js");
+  try {
+    refreshInstalledGuard(codexHome, guardSource);
+  } catch (error) {
+    console.error("[TokenWatch] Codex guard refresh failed:", error);
+  }
   const costAlerts = new CostAlertController(
     coordinator,
     context.globalState,
     undefined,
     () => language.getLanguage(),
+    (blocks) => publishCodexSpendBlocks(codexHome, blocks, (block) => codexGuardMessage(block, language.getLanguage())),
   );
   costAlerts.start();
-  context.subscriptions.push(costAlerts);
+  context.subscriptions.push(
+    costAlerts,
+    // The refusal message is written in the current language.
+    language.onDidChange(() => { void costAlerts.refreshCodexGuard(); }),
+  );
 
   // Reminds the user before a Codex usage limit reset expires unused.
   const limitResetReminder = new LimitResetReminder(
@@ -83,6 +108,48 @@ export async function activate(context: vscode.ExtensionContext) {
     provider,
     vscode.window.registerWebviewViewProvider(SidebarProvider.viewId, provider),
   );
+
+  const installGuard = async () => {
+    try {
+      installCodexGuard(codexHome, guardSource);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unknown error";
+      void vscode.window.showErrorMessage(`Token Watch: Codex guard was not installed. ${message}`);
+      return;
+    } finally {
+      provider.pushCodexGuardStatus();
+    }
+    void costAlerts.refreshCodexGuard();
+    const nodeMissing = (await nodeOnPath()) ? "" : " Node.js was not found on PATH; the guard needs it to run.";
+    void vscode.window.showInformationMessage(
+      `Token Watch: Codex guard added to ${guardPaths(codexHome).hooks}. Run /hooks in Codex to trust it, then Codex alerts set to block will refuse new prompts once spent.${nodeMissing}`,
+    );
+  };
+  // Removing the guard turns blocking off too; otherwise the next save of the
+  // alerts would put it straight back.
+  const uninstallGuard = async () => {
+    try {
+      const rules = costAlerts.getRules();
+      if (rules.some((rule) => rule.blockCodex)) {
+        await costAlerts.saveRules(rules.map((rule) => ({ ...rule, blockCodex: undefined })));
+        provider.pushCostAlertSettings();
+      }
+      uninstallCodexGuard(codexHome);
+      void vscode.window.showInformationMessage("Token Watch: Codex guard removed and Codex blocking turned off.");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unknown error";
+      void vscode.window.showErrorMessage(`Token Watch: Codex guard was not removed. ${message}`);
+    } finally {
+      provider.pushCodexGuardStatus();
+    }
+  };
+  // Saving an alert set to block is the go-ahead to install the guard. Only on
+  // save, so a guard the user uninstalled does not come back by itself.
+  context.subscriptions.push(costAlerts.onDidSaveRules((rules) => {
+    if (rules.some((rule) => rule.blockCodex) && !isGuardInstalled(codexHome)) {
+      void installGuard();
+    }
+  }));
 
   // Register commands
   const resetDatabase = async () => {
@@ -116,6 +183,8 @@ export async function activate(context: vscode.ExtensionContext) {
     vscode.commands.registerCommand("token-watch.rescan", () => {
       coordinator?.rescan();
     }),
+    vscode.commands.registerCommand("token-watch.installCodexGuard", installGuard),
+    vscode.commands.registerCommand("token-watch.uninstallCodexGuard", uninstallGuard),
     vscode.commands.registerCommand("token-watch:resetdb", resetDatabase),
     // Backwards-compatible alias for existing keybindings and integrations.
     vscode.commands.registerCommand("token-watch.resetDatabase", resetDatabase),
@@ -467,4 +536,10 @@ function fmtUsd(value: number): string {
 
 function shortId(value: string): string {
   return value.length > 12 ? `${value.slice(0, 12)}...` : value;
+}
+
+function nodeOnPath(): Promise<boolean> {
+  return new Promise((resolve) => {
+    execFile("node", ["--version"], { timeout: 5_000 }, (error) => resolve(!error));
+  });
 }

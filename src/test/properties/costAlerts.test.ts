@@ -9,6 +9,7 @@ import {
   periodStart,
   pruneAcknowledgements,
   validateCostAlertRules,
+  type CodexSpendBlock,
   type CostAlertAcknowledgement,
 } from "../../shared/costAlerts.js";
 import type { AnalyticsQuery, AnalyticsResult, CostAlertRule } from "../../shared/protocol.js";
@@ -128,6 +129,104 @@ suite("Cost threshold alerts", () => {
     const controller = new CostAlertController(coordinator, new MemoryMemento() as unknown as vscode.Memento);
     await controller.evaluateNow();
     assert.strictEqual(coordinator.queryCount, 0);
+    controller.dispose();
+  });
+
+  test("the Codex guard is updated while a notification is still unanswered", async () => {
+    const now = new Date();
+    const published: CodexSpendBlock[][] = [];
+    let notified = 0;
+    const controller = new CostAlertController(
+      new FakeCoordinator([dailyRow(now, 12)]),
+      seededState([
+        { id: "block", period: "day", source: "codex", budgetUsd: 10, blockCodex: true },
+        { id: "warn", period: "day", source: "codex", budgetUsd: 11 },
+      ]) as unknown as vscode.Memento,
+      () => { notified++; return new Promise<string | undefined>(() => undefined); },
+      undefined,
+      (blocks) => { published.push(blocks); },
+    );
+    void controller.evaluateNow();
+    await waitFor(() => notified > 0);
+    await controller.refreshCodexGuard();
+    assert.deepStrictEqual(published.at(-1)?.map((block) => block.ruleId), ["block"]);
+    controller.dispose();
+  });
+
+  test("saving rules refreshes the Codex guard, clearing it when nothing blocks", async () => {
+    const now = new Date();
+    const published: CodexSpendBlock[][] = [];
+    const controller = new CostAlertController(
+      new FakeCoordinator([dailyRow(now, 12)]),
+      new MemoryMemento() as unknown as vscode.Memento,
+      async () => undefined,
+      undefined,
+      (blocks) => { published.push(blocks); },
+    );
+    await controller.saveRules([{ id: "block", period: "day", source: "codex", budgetUsd: 10, blockCodex: true }]);
+    await waitFor(() => published.length > 0);
+    assert.deepStrictEqual(published.at(-1)?.map((block) => block.ruleId), ["block"]);
+
+    await controller.saveRules([{ id: "block", period: "day", source: "codex", budgetUsd: 10 }]);
+    await waitFor(() => published.at(-1)?.length === 0);
+    controller.dispose();
+  });
+
+  test("another window's guard refresh follows rules saved in this window", async () => {
+    const now = new Date();
+    const shared = seededState([{ id: "block", period: "day", source: "codex", budgetUsd: 10, blockCodex: true }]);
+    const publishedByOther: CodexSpendBlock[][] = [];
+    const thisWindow = new CostAlertController(new FakeCoordinator([dailyRow(now, 12)]), shared as unknown as vscode.Memento, async () => undefined);
+    const otherWindow = new CostAlertController(
+      new FakeCoordinator([dailyRow(now, 12)]),
+      shared as unknown as vscode.Memento,
+      async () => undefined,
+      undefined,
+      (blocks) => { publishedByOther.push(blocks); },
+    );
+
+    await thisWindow.saveRules([{ id: "block", period: "day", source: "codex", budgetUsd: 10 }]);
+    await otherWindow.refreshCodexGuard();
+    assert.strictEqual(publishedByOther.length, 1);
+    assert.strictEqual(publishedByOther[0].length, 0, "a lifted block must not come back from a stale window");
+
+    await thisWindow.saveRules([{ id: "block", period: "day", source: "codex", budgetUsd: 10, blockCodex: true }]);
+    await otherWindow.refreshCodexGuard();
+    assert.deepStrictEqual(publishedByOther.at(-1)?.map((block) => block.ruleId), ["block"]);
+    thisWindow.dispose();
+    otherWindow.dispose();
+  });
+
+  test("saving announces the saved rules, so the guard can be installed", async () => {
+    const controller = new CostAlertController(new FakeCoordinator([]), new MemoryMemento() as unknown as vscode.Memento);
+    const saved: CostAlertRule[][] = [];
+    controller.onDidSaveRules((rules) => saved.push(rules));
+    await controller.saveRules([{ id: "block", period: "day", source: "codex", budgetUsd: 10, blockCodex: true }]);
+    assert.deepStrictEqual(saved, [[{ id: "block", period: "day", source: "codex", budgetUsd: 10, blockCodex: true }]]);
+    await assert.rejects(controller.saveRules([{ id: "bad", period: "day", source: "all", budgetUsd: 10, blockCodex: true }]));
+    assert.strictEqual(saved.length, 1, "a rejected save announces nothing");
+    controller.dispose();
+  });
+
+  test("a failing guard publisher does not stop the alerts", async () => {
+    const now = new Date();
+    let notified = 0;
+    const controller = new CostAlertController(
+      new FakeCoordinator([dailyRow(now, 12)]),
+      seededState([{ id: "block", period: "day", source: "codex", budgetUsd: 10, blockCodex: true }]) as unknown as vscode.Memento,
+      async () => { notified++; return undefined; },
+      undefined,
+      () => { throw new Error("disk full"); },
+    );
+    const originalError = console.error;
+    console.error = () => undefined;
+    try {
+      await controller.refreshCodexGuard();
+      await controller.evaluateNow();
+    } finally {
+      console.error = originalError;
+    }
+    assert.strictEqual(notified, 1);
     controller.dispose();
   });
 
@@ -378,4 +477,12 @@ function dailyRow(now: Date, costUsd: number, unknownCostTurns = 0, source: "cod
     costUsd,
     unknownCostTurns,
   };
+}
+
+async function waitFor(condition: () => boolean, timeoutMs = 2_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!condition()) {
+    if (Date.now() > deadline) { throw new Error("condition not met in time"); }
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
 }

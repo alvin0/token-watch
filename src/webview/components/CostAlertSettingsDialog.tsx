@@ -9,12 +9,15 @@ interface DraftRule {
   period: CostAlertPeriod;
   source: CostAlertSource;
   budgetUsd: string;
+  blockCodex: boolean;
 }
 
 export function CostAlertSettingsDialog({ onClose }: { onClose: () => void }) {
   const rules = useStore((state) => state.costAlertRules);
   const loaded = useStore((state) => state.costAlertSettingsLoaded);
   const saveCostAlertRules = useStore((state) => state.saveCostAlertRules);
+  const guardInstalled = useStore((state) => state.codexGuardInstalled);
+  const uninstallCodexGuard = useStore((state) => state.uninstallCodexGuard);
   const { t } = useTranslation();
   const [drafts, setDrafts] = useState<DraftRule[]>(() => toDrafts(rules));
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -174,6 +177,21 @@ export function CostAlertSettingsDialog({ onClose }: { onClose: () => void }) {
                         </span>
                       </label>
                     </div>
+                    {draft.source === "codex" && (
+                      <label className="tw-mt-2 tw-flex tw-items-start tw-gap-1.5 tw-text-[11px]">
+                        <input
+                          type="checkbox"
+                          checked={draft.blockCodex}
+                          disabled={saving}
+                          onChange={(event) => updateDraft(draft.id, { blockCodex: event.target.checked })}
+                          className="tw-mt-0.5"
+                        />
+                        <span>
+                          {t("alerts.blockCodex")}
+                          <span className="tw-block tw-text-[10px] tw-text-[var(--vscode-descriptionForeground)]">{t("alerts.blockCodexHint")}</span>
+                        </span>
+                      </label>
+                    )}
                     {errors[draft.id] && <div className="tw-mt-1.5 tw-text-[10px] tw-text-[var(--vscode-errorForeground,#f06a6a)]">{errors[draft.id]}</div>}
                   </div>
                 ))}
@@ -195,6 +213,19 @@ export function CostAlertSettingsDialog({ onClose }: { onClose: () => void }) {
           </div>
 
           <div className="tw-flex tw-justify-end tw-gap-2 tw-border-t tw-border-edge tw-px-3 tw-py-2.5">
+            {guardInstalled && (
+              <div className="tw-mr-auto tw-flex tw-min-w-0 tw-items-center tw-gap-2">
+                <span className="tw-truncate tw-text-[10px] tw-text-[var(--vscode-descriptionForeground)]">{t("alerts.guardInstalled")}</span>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={uninstallCodexGuard}
+                  className="tw-shrink-0 tw-cursor-pointer tw-rounded tw-border tw-border-control tw-px-2 tw-py-1.5 tw-text-[11px] tw-text-chart-red hover:tw-bg-danger-bg disabled:tw-cursor-default disabled:tw-opacity-50"
+                >
+                  {t("alerts.uninstallGuard")}
+                </button>
+              </div>
+            )}
             <button
               type="button"
               disabled={saving}
@@ -218,11 +249,11 @@ export function CostAlertSettingsDialog({ onClose }: { onClose: () => void }) {
 }
 
 function toDrafts(rules: CostAlertRule[]): DraftRule[] {
-  return rules.map((rule) => ({ ...rule, source: rule.source ?? "all", budgetUsd: String(rule.budgetUsd) }));
+  return rules.map((rule) => ({ ...rule, source: rule.source ?? "all", budgetUsd: String(rule.budgetUsd), blockCodex: rule.blockCodex === true }));
 }
 
 function newDraft(): DraftRule {
-  return { id: crypto.randomUUID(), period: "day", source: "all", budgetUsd: "" };
+  return { id: crypto.randomUUID(), period: "day", source: "all", budgetUsd: "", blockCodex: false };
 }
 
 function validateDrafts(
@@ -247,7 +278,13 @@ function validateDrafts(
       continue;
     }
     seen.set(duplicateKey, draft.id);
-    rules.push({ id: draft.id, period: draft.period, source: draft.source, budgetUsd });
+    rules.push({
+      id: draft.id,
+      period: draft.period,
+      source: draft.source,
+      budgetUsd,
+      ...(draft.source === "codex" && draft.blockCodex ? { blockCodex: true } : {}),
+    });
   }
 
   return Object.keys(errors).length > 0 ? { errors } : { rules, errors };

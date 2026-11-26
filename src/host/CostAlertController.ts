@@ -3,11 +3,13 @@ import type { AnalyticsQuery, AnalyticsResult, CostAlertRule, FreshnessInfo } fr
 import { translate, type AppLanguage } from "../shared/i18n";
 import {
   acknowledgeThrough,
+  codexSpendBlocks,
   earliestPeriodStart,
   pendingCostAlerts,
   periodKey,
   pruneAcknowledgements,
   validateCostAlertRules,
+  type CodexSpendBlock,
   type CostAlertAcknowledgement,
   type PendingCostAlert,
 } from "../shared/costAlerts";
@@ -34,6 +36,9 @@ interface StoredAcknowledgements {
 
 export type CostAlertNotifier = (message: string, action: string) => Thenable<string | undefined>;
 
+/** Receives the Codex-blocking rules that are over budget, on every guard refresh. */
+export type CodexSpendPublisher = (blocks: CodexSpendBlock[]) => void;
+
 export class CostAlertController implements vscode.Disposable {
   private rules: CostAlertRule[];
   private acknowledgements: CostAlertAcknowledgement[];
@@ -44,6 +49,11 @@ export class CostAlertController implements vscode.Disposable {
   private evaluationInvalidated: Promise<typeof EVALUATION_INVALIDATED>;
   private invalidateEvaluation: () => void = () => undefined;
   private storageQueue: Promise<void> = Promise.resolve();
+  private guardPromise: Promise<void> | undefined;
+  private guardQueued = false;
+  private readonly _onDidSaveRules = new vscode.EventEmitter<CostAlertRule[]>();
+  /** Fires with the rules the user just saved. */
+  readonly onDidSaveRules = this._onDidSaveRules.event;
   private started = false;
   private disposed = false;
 
@@ -52,6 +62,7 @@ export class CostAlertController implements vscode.Disposable {
     private readonly globalState: vscode.Memento,
     private readonly notify: CostAlertNotifier = (message, action) => vscode.window.showWarningMessage(message, action),
     private readonly getLanguage: () => AppLanguage = () => "en",
+    private readonly publishCodexBlocks: CodexSpendPublisher = () => undefined,
   ) {
     this.evaluationInvalidated = this.createEvaluationInvalidation();
     this.rules = loadRules(globalState.get<unknown>(COST_ALERT_RULES_STORAGE_KEY));
@@ -63,8 +74,10 @@ export class CostAlertController implements vscode.Disposable {
     this.started = true;
     this.disposables.push(this.coordinator.onScanComplete(() => {
       void this.evaluateNow();
+      void this.refreshCodexGuard();
     }));
     void this.evaluateNow();
+    void this.refreshCodexGuard();
   }
 
   getRules(): CostAlertRule[] {
@@ -100,7 +113,39 @@ export class CostAlertController implements vscode.Disposable {
     this.rules = nextRules;
     this.acknowledgements = nextAcknowledgements;
     void this.evaluateNow();
+    void this.refreshCodexGuard();
+    this._onDidSaveRules.fire(this.getRules());
     return this.getRules();
+  }
+
+  /**
+   * Hand the spent blocking budgets to the Codex guard.
+   *
+   * Kept apart from the alert evaluation on purpose: that one waits on each
+   * notification, and a notification left unanswered would hold the guard
+   * back for as long as it stays open.
+   */
+  refreshCodexGuard(): Promise<void> {
+    if (this.disposed) { return Promise.resolve(); }
+    if (this.guardPromise) {
+      this.guardQueued = true;
+      return this.guardPromise;
+    }
+    const promise = this.runGuardRefresh()
+      .catch((error) => {
+        if (!this.disposed) {
+          console.error("[TokenWatch] Codex spend guard update failed:", error);
+        }
+      })
+      .finally(() => {
+        this.guardPromise = undefined;
+        if (this.guardQueued && !this.disposed) {
+          this.guardQueued = false;
+          void this.refreshCodexGuard();
+        }
+      });
+    this.guardPromise = promise;
+    return promise;
   }
 
   evaluateNow(): Promise<void> {
@@ -135,6 +180,7 @@ export class CostAlertController implements vscode.Disposable {
       disposable.dispose();
     }
     this.disposables.length = 0;
+    this._onDidSaveRules.dispose();
   }
 
   private async runEvaluation(): Promise<void> {
@@ -172,6 +218,28 @@ export class CostAlertController implements vscode.Disposable {
         await this.persistAcknowledgements();
       }
     }
+  }
+
+  private async runGuardRefresh(): Promise<void> {
+    const revision = this.rulesRevision;
+    // Read from globalState, not `this.rules`: every VS Code window writes the
+    // one spend.json, and a window's own copy is stale once another window
+    // saves. It also already holds rules that a save is still persisting.
+    const rules = loadRules(this.globalState.get<unknown>(COST_ALERT_RULES_STORAGE_KEY))
+      .filter((rule) => rule.blockCodex && rule.source === "codex");
+    const now = new Date();
+    if (rules.length === 0) {
+      this.publishCodexBlocks([]);
+      return;
+    }
+    const result = await this.coordinator.query({
+      view: "series",
+      granularity: "day",
+      range: { fromUtc: earliestPeriodStart(rules, now).getTime(), toUtc: now.getTime() },
+    });
+    // Rules saved meanwhile queue their own refresh.
+    if (this.disposed || revision !== this.rulesRevision || result.view !== "series") { return; }
+    this.publishCodexBlocks(codexSpendBlocks(rules, result.series, now));
   }
 
   private ruleStillMatches(alert: PendingCostAlert): boolean {

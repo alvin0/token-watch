@@ -108,19 +108,36 @@ async function main() {
     plugins: [esbuildProblemMatcherPlugin],
   });
 
+  // --- Codex guard hook (Node.js, copied into ~/.codex and run by Codex) ---
+  // No source map: the script runs from its copy, where a map would not follow.
+  const guardCtx = await esbuild.context({
+    entryPoints: ["src/guard/codexGuard.ts"],
+    bundle: true,
+    format: "cjs",
+    minify: production,
+    sourcemap: false,
+    platform: "node",
+    target: NODE_TARGET,
+    outfile: "dist/codex-guard.js",
+    logLevel: "silent",
+    plugins: [esbuildProblemMatcherPlugin],
+  });
+
   if (watch) {
     buildCss();
     copyWasm();
-    await Promise.all([extensionCtx.watch(), webviewCtx.watch(), workerCtx.watch()]);
+    await Promise.all([extensionCtx.watch(), webviewCtx.watch(), workerCtx.watch(), guardCtx.watch()]);
   } else {
     buildCss();
     copyWasm();
     await extensionCtx.rebuild();
     await webviewCtx.rebuild();
     await workerCtx.rebuild();
+    await guardCtx.rebuild();
     await extensionCtx.dispose();
     await webviewCtx.dispose();
     await workerCtx.dispose();
+    await guardCtx.dispose();
   }
 }
 

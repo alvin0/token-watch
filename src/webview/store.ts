@@ -122,6 +122,7 @@ export interface StatusSlice {
   dismissedWarnings: string[];
   costAlertRules: CostAlertRule[];
   costAlertSettingsLoaded: boolean;
+  codexGuardInstalled: boolean;
   pricingTable: PricingTable;
   pricingSettingsLoaded: boolean;
   language: AppLanguage;
@@ -137,6 +138,7 @@ interface Actions {
   requestDailyHourly: (day: string) => void;
   clearDailyHourly: () => void;
   saveCostAlertRules: (rules: CostAlertRule[]) => Promise<void>;
+  uninstallCodexGuard: () => void;
   savePricingTable: (table: PricingTable) => Promise<void>;
   /** Spend one usage limit reset. Resolves once the quota has been re-read. */
   consumeLimitReset: (provider: UsageProvider, resetId: string) => Promise<void>;
@@ -329,6 +331,7 @@ export const useStore = create<Store>((set, get) => ({
   dismissedWarnings: [],
   costAlertRules: [],
   costAlertSettingsLoaded: false,
+  codexGuardInstalled: false,
   pricingTable: {},
   pricingSettingsLoaded: false,
   language: persisted.language ?? "en",
@@ -551,6 +554,11 @@ export const useStore = create<Store>((set, get) => ({
     });
   },
 
+  uninstallCodexGuard() {
+    const msg: WebviewRequest = { type: "uninstallCodexGuard" };
+    vscodeApi.postMessage(msg);
+  },
+
   savePricingTable(table) {
     const requestId = `pricing-save-${++pricingSaveCounter}`;
     return new Promise<void>((resolve, reject) => {
@@ -655,6 +663,9 @@ window.addEventListener("message", (event: MessageEvent<HostMessage>) => {
     }
     case "costAlertSettings":
       useStore.setState({ costAlertRules: msg.rules, costAlertSettingsLoaded: true });
+      break;
+    case "codexGuardStatus":
+      useStore.setState({ codexGuardInstalled: msg.installed });
       break;
     case "costAlertSettingsSaved": {
       useStore.setState({ costAlertRules: msg.rules, costAlertSettingsLoaded: true });

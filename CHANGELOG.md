@@ -2,6 +2,17 @@
 
 All notable changes to the "token-watch" extension will be documented in this file.
 
+## [0.2.14]
+
+### Added
+
+- Codex spend limit. A Codex cost alert can now also block: once its budget is
+  spent, new Codex prompts are refused until the day, week, or month ends.
+  Saving a blocking alert installs the Codex hook that enforces it (or run
+  **Token Watch: Install Codex Guard**); trust it once with `/hooks` in Codex.
+  **Uninstall Codex Guard** removes it again and leaves your other Codex hooks
+  alone.
+
 ## [0.2.13]
 
 ### Added

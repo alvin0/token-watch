@@ -56,7 +56,19 @@ export function validateCostAlertRules(value: unknown): CostAlertRule[] {
       throw new Error("Two alerts cannot use the same source, period, and budget.");
     }
     budgets.add(budgetKey);
-    return { id, period: rule.period, source, budgetUsd: rule.budgetUsd };
+    if (rule.blockCodex !== undefined && typeof rule.blockCodex !== "boolean") {
+      throw new Error(`Alert ${index + 1} has an invalid block setting.`);
+    }
+    if (rule.blockCodex && source !== "codex") {
+      throw new Error(`Alert ${index + 1} can only block Codex when its source is Codex.`);
+    }
+    return {
+      id,
+      period: rule.period,
+      source,
+      budgetUsd: rule.budgetUsd,
+      ...(rule.blockCodex ? { blockCodex: true } : {}),
+    };
   });
 }
 
@@ -103,16 +115,7 @@ export function pendingCostAlerts(
 ): PendingCostAlert[] {
   const acknowledged = new Set(acknowledgements.map(acknowledgementKey));
   return rules.flatMap((rule) => {
-    const startDay = localDay(periodStart(rule.period, now));
-    let costUsd = 0;
-    let unknownCostTurns = 0;
-    for (const row of series) {
-      if (row.day >= startDay && (rule.source === "all" || row.source === rule.source)) {
-        costUsd += row.costUsd;
-        unknownCostTurns += row.unknownCostTurns;
-      }
-    }
-
+    const { costUsd, unknownCostTurns } = periodCost(rule, series, now);
     const key = periodKey(rule.period, now);
     const level = [...COST_ALERT_LEVELS]
       .reverse()
@@ -121,6 +124,55 @@ export function pendingCostAlerts(
         !acknowledged.has(acknowledgementKey({ ruleId: rule.id, periodKey: key, level: candidate })),
       );
     return level === undefined ? [] : [{ rule, periodKey: key, level, costUsd, unknownCostTurns }];
+  });
+}
+
+function periodCost(rule: CostAlertRule, series: DailyAggregate[], now: Date): { costUsd: number; unknownCostTurns: number } {
+  const startDay = localDay(periodStart(rule.period, now));
+  let costUsd = 0;
+  let unknownCostTurns = 0;
+  for (const row of series) {
+    if (row.day >= startDay && (rule.source === "all" || row.source === rule.source)) {
+      costUsd += row.costUsd;
+      unknownCostTurns += row.unknownCostTurns;
+    }
+  }
+  return { costUsd, unknownCostTurns };
+}
+
+/** The start of the period after the one `now` falls in, in local time. */
+export function periodEnd(period: CostAlertPeriod, now: Date): Date {
+  const end = periodStart(period, now);
+  if (period === "day") {
+    end.setDate(end.getDate() + 1);
+  } else if (period === "week") {
+    end.setDate(end.getDate() + 7);
+  } else {
+    end.setMonth(end.getMonth() + 1);
+  }
+  return end;
+}
+
+/** A blocking rule whose budget is spent, and when its period ends. */
+export interface CodexSpendBlock {
+  ruleId: string;
+  period: CostAlertPeriod;
+  budgetUsd: number;
+  costUsd: number;
+  periodEndUtc: number;
+}
+
+/**
+ * The blocking rules already at or over budget. Spend never falls within a
+ * period, so each block holds until its period ends.
+ */
+export function codexSpendBlocks(rules: CostAlertRule[], series: DailyAggregate[], now: Date): CodexSpendBlock[] {
+  return rules.flatMap((rule) => {
+    if (!rule.blockCodex || rule.source !== "codex") { return []; }
+    const { costUsd } = periodCost(rule, series, now);
+    return costUsd >= rule.budgetUsd
+      ? [{ ruleId: rule.id, period: rule.period, budgetUsd: rule.budgetUsd, costUsd, periodEndUtc: periodEnd(rule.period, now).getTime() }]
+      : [];
   });
 }
 

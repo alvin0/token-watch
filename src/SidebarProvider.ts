@@ -9,6 +9,7 @@ import type { CostAlertController } from "./host/CostAlertController";
 import type { LanguageController } from "./host/LanguageController";
 import type { LimitResetReminder } from "./host/LimitResetReminder";
 import { effectivePricingOverrides, getConfig } from "./host/config";
+import { codexHomeDir, isGuardInstalled } from "./host/codexGuardFiles";
 import type { PricingTable } from "./shared/types";
 import { validatePricingTableStrict } from "./shared/pricingValidation";
 import type {
@@ -183,6 +184,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider, vscode.Dispo
         // WebView loaded — push initial status
         this.pushStatus();
         this.pushCostAlertSettings();
+        this.pushCodexGuardStatus();
         this.pushPricingSettings();
         this.pushLanguage();
         void this.usageStatus.refresh("codex");
@@ -245,12 +247,18 @@ export class SidebarProvider implements vscode.WebviewViewProvider, vscode.Dispo
         this.costAlerts.saveRules(message.rules).then(
           (rules) => {
             this.postMessage({ type: "costAlertSettingsSaved", requestId: message.requestId, rules });
+            // Saving an alert set to block may just have installed the guard.
+            this.pushCodexGuardStatus();
           },
           (error) => {
             const errorMessage = error instanceof Error ? error.message : "Unable to save cost alerts.";
             this.postMessage({ type: "costAlertSettingsError", requestId: message.requestId, message: errorMessage });
           },
         );
+        break;
+      case "uninstallCodexGuard":
+        // The command turns blocking off, removes the hook, and pushes both back.
+        void vscode.commands.executeCommand("token-watch.uninstallCodexGuard");
         break;
       case "savePricingSettings":
         if (typeof message.requestId !== "string" || !message.requestId) {
@@ -274,8 +282,13 @@ export class SidebarProvider implements vscode.WebviewViewProvider, vscode.Dispo
     }
   }
 
-  private pushCostAlertSettings(): void {
+  pushCostAlertSettings(): void {
     this.postMessage({ type: "costAlertSettings", rules: this.costAlerts.getRules() });
+  }
+
+  /** Tell the WebView whether the Codex guard hook is installed. */
+  pushCodexGuardStatus(): void {
+    this.postMessage({ type: "codexGuardStatus", installed: isGuardInstalled(codexHomeDir()) });
   }
 
   private pushPricingSettings(): void {

@@ -327,6 +327,8 @@ export interface CostAlertRule {
   period: CostAlertPeriod;
   source: CostAlertSource;
   budgetUsd: number;
+  /** Refuse new Codex prompts once the budget is reached. Codex rules only. */
+  blockCodex?: boolean;
 }
 
 /** WebView → host messages. */
@@ -344,7 +346,8 @@ export type WebviewRequest =
   | { type: "openSetting"; key: string }
   | { type: "setLanguage"; language: AppLanguage }
   | { type: "savePricingSettings"; requestId: string; table: PricingTable }
-  | { type: "saveCostAlertSettings"; requestId: string; rules: CostAlertRule[] };
+  | { type: "saveCostAlertSettings"; requestId: string; rules: CostAlertRule[] }
+  | { type: "uninstallCodexGuard" };
 
 /** Host → WebView messages. */
 export type HostMessage =
@@ -355,6 +358,8 @@ export type HostMessage =
   | { type: "costAlertSettings"; rules: CostAlertRule[] }
   | { type: "costAlertSettingsSaved"; requestId: string; rules: CostAlertRule[] }
   | { type: "costAlertSettingsError"; requestId: string; message: string }
+  /** Whether the Codex spend guard hook is installed in `~/.codex`. */
+  | { type: "codexGuardStatus"; installed: boolean }
   | { type: "pricingSettings"; table: PricingTable }
   | { type: "pricingSettingsSaved"; requestId: string; table: PricingTable }
   | { type: "pricingSettingsError"; requestId: string; message: string }

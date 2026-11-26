@@ -57,6 +57,11 @@ lock so two windows cannot spend the same refresh grant.
   in the tooltip.
 - Cost threshold alerts for daily, weekly, or monthly USD budgets, scoped to all
   usage, Codex, or Claude Code. Notifications fire at 80%, 95%, and 100%.
+- Optional Codex spend limit: mark a Codex alert as blocking and save; Token
+  Watch installs a Codex `UserPromptSubmit` hook (also available as **Token
+  Watch: Install Codex Guard**). Once that budget is spent, the hook refuses new
+  prompts until the period ends. Trust the hook once with `/hooks` in Codex; it
+  needs Node.js on `PATH`.
 - Local pricing engine with bundled model and long-context rates. Add or override
   model prices from the panel or settings; unknown models use the bundled
   fallback rate and remain clearly flagged.

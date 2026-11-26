@@ -22,6 +22,7 @@ suite("Host message validation", () => {
       { type: "ingestProgress", processed: 1, total: 2, partial: true },
       { type: "status", freshness: {}, warnings: VALID_WARNINGS },
       { type: "costAlertSettings", rules: [] },
+      { type: "codexGuardStatus", installed: true },
       { type: "pricingSettings", table: {} },
       { type: "language", language: "vi" },
     ];
@@ -64,6 +65,7 @@ suite("Host message validation", () => {
       { type: "language", language: "klingon" },
       { type: "pricingSettings", table: "nope" },
       { type: "costAlertSettings", rules: {} },
+      { type: "codexGuardStatus", installed: "yes" },
     ];
     for (const message of malformed) {
       assert.strictEqual(
